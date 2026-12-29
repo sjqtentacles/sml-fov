@@ -21,7 +21,7 @@ val grid = Fov.gridMake 20 20 (fn _ => false)
 val grid' = Fov.gridSetOpaque grid (5, 5) true
 
 (* Recursive shadowcasting field-of-view from an origin within a radius.
-   Symmetric (A sees B iff B sees A on open ground) and artifact-free. *)
+   Symmetric: for two open tiles, A sees B iff B sees A. *)
 val visible : (int * int) list = Fov.computeShadow grid' (2, 2) 8
 
 (* Is one specific tile visible? *)
@@ -58,8 +58,8 @@ val allSeen    = Fov.seenList explored2         (* sorted, de-duplicated *)
 
 | Function | Description |
 | --- | --- |
-| `gridMake : int -> int -> (int*int -> bool) -> grid` | Build a grid from an opacity predicate. |
-| `gridSetOpaque : grid -> int*int -> bool -> grid` | Set one cell's opacity (persistent copy). |
+| `gridMake : int -> int -> (int*int -> bool) -> grid` | Build a grid from an opacity predicate (`Size` if a dimension is negative). |
+| `gridSetOpaque : grid -> int*int -> bool -> grid` | Set one cell's opacity (persistent copy; `Subscript` if outside the grid). |
 | `computeShadow : grid -> int*int -> int -> (int*int) list` | Symmetric shadowcasting FOV (Euclidean radius). |
 | `computeWith : metric -> grid -> int*int -> int -> (int*int) list` | Shadowcasting with `Euclidean`/`Chebyshev`/`Manhattan` radius. |
 | `isVisible : grid -> int*int -> int -> int*int -> bool` | Visibility of one target. |
@@ -69,9 +69,9 @@ val allSeen    = Fov.seenList explored2         (* sorted, de-duplicated *)
 
 ## Scope and limitations
 
-- `computeShadow`/`computeWith` use **recursive shadowcasting** over 8 octants:
-  symmetric on open ground and free of the asymmetry/artifacts of per-cell ray
-  casting. `compute` remains a simpler Bresenham-per-cell FOV and may disagree
+- `computeShadow`/`computeWith` use **symmetric shadowcasting** (Albert Ford's
+  algorithm) over 4 quadrants with exact slopes: two open tiles always see each
+  other or neither does, whatever the walls. `compute` remains a simpler Bresenham-per-cell FOV and may disagree
   with shadowcasting near walls; it is kept only for back-compat.
 - The radius `metric` shapes which in-window cells are reported: `Euclidean`
   (disk), `Chebyshev` (square), `Manhattan` (diamond). Walls always block via
