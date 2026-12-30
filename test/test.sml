@@ -127,6 +127,102 @@ struct
                 if List.exists (fn q => q = p) acc then acc else p :: acc) [] l)
            end)
       end;
+
+      Harness.section "grid bounds";
+      let
+        val g = Fov.gridMake 3 3 (fn _ => false)
+        fun sets p = (ignore (Fov.gridSetOpaque g p true); "no exception")
+                     handle Subscript => "Subscript" | _ => "other"
+        fun makes (w, h) = (ignore (Fov.gridMake w h (fn _ => false)); "no exception")
+                           handle Size => "Size" | _ => "other"
+      in
+        List.app (fn (name, p) =>
+            Harness.checkString ("gridSetOpaque " ^ name) ("Subscript", sets p))
+          [("x = width", (3, 0)), ("x < 0", (~1, 1)), ("y = height", (0, 3)),
+           ("y < 0", (0, ~1))];
+        Harness.checkString "gridSetOpaque last cell" ("no exception", sets (2, 2));
+        Harness.checkString "gridMake both negative" ("Size", makes (~2, ~3));
+        Harness.checkString "gridMake negative height" ("Size", makes (2, ~3));
+        Harness.checkString "gridMake empty" ("no exception", makes (0, 0))
+      end;
+
+      Harness.section "symmetry with walls";
+      let
+        fun mem p l = List.exists (fn q => q = p) l
+        val one = Fov.gridMake 5 5 (fn p => p = (0, 1))
+        val () = Harness.checkBool "one wall: (0,0) and (1,3) agree"
+                   (mem (1, 3) (Fov.computeShadow one (0, 0) 4),
+                    mem (0, 0) (Fov.computeShadow one (1, 3) 4))
+        (* fixed pseudo-random 8x8 maps, about one cell in five opaque *)
+        fun rands (n, seed) =
+          if n = 0 then [] else
+          let val s = (seed * 137 + 59) mod 7919 in s :: rands (n - 1, s) end
+        val cells = List.tabulate (64, fn i => (i mod 8, i div 8))
+        fun symmetric metric radius seed =
+          let
+            val v = Vector.fromList (List.map (fn s => s mod 5 = 0) (rands (64, seed)))
+            fun wall (x, y) = Vector.sub (v, y * 8 + x)
+            val g = Fov.gridMake 8 8 wall
+            val floors = List.filter (not o wall) cells
+            val seen = List.map (fn p => (p, Fov.computeWith metric g p radius)) floors
+          in
+            List.all (fn (a, va) =>
+              List.all (fn (b, vb) => mem b va = mem a vb) seen) seen
+          end
+        val seeds = [1, 22, 333, 4444, 5555]
+      in
+        Harness.check "random maps, euclidean 20"
+          (List.all (symmetric Fov.Euclidean 20) seeds);
+        Harness.check "random maps, euclidean 4"
+          (List.all (symmetric Fov.Euclidean 4) seeds);
+        Harness.check "random maps, manhattan 5"
+          (List.all (symmetric Fov.Manhattan 5) seeds);
+        Harness.check "random maps, chebyshev 3"
+          (List.all (symmetric Fov.Chebyshev 3) seeds)
+      end;
+      let
+        (* every wall of a closed room is seen from every floor cell *)
+        fun wall (x, y) = x = 0 orelse y = 0 orelse x = 6 orelse y = 4
+        val g = Fov.gridMake 7 5 wall
+        val inside = List.tabulate (15, fn i => (1 + i mod 5, 1 + i div 5))
+      in
+        Harness.check "closed room: all 35 cells from anywhere"
+          (List.all (fn p => List.length (Fov.computeShadow g p 10) = 35) inside)
+      end;
+
+      Harness.section "large radius";
+      let
+        val g = Fov.gridMake 10 10 (fn _ => false)
+        val huge = 1000000000
+        fun count metric = List.length (Fov.computeWith metric g (5, 5) huge)
+        val corridor = Fov.gridMake 50000 1 (fn (x, _) => x = 3)
+      in
+        Harness.checkInt "euclidean radius 50000 on 10x10"
+          (100, List.length (Fov.computeShadow g (5, 5) 50000));
+        Harness.checkInt "euclidean radius 10^9" (100, count Fov.Euclidean);
+        Harness.checkInt "chebyshev radius 10^9" (100, count Fov.Chebyshev);
+        Harness.checkInt "manhattan radius 10^9" (100, count Fov.Manhattan);
+        Harness.checkInt "compute radius 10^9"
+          (100, List.length (Fov.compute g (5, 5) huge));
+        Harness.check "long corridor, wall at 3"
+          (Fov.computeShadow corridor (0, 0) 50000 = [(0,0),(1,0),(2,0),(3,0)]);
+        Harness.check "negative radius sees nothing"
+          (null (Fov.computeShadow g (5, 5) ~1) andalso null (Fov.compute g (5, 5) ~1));
+        Harness.check "radius 0 sees the origin"
+          (Fov.computeShadow g (5, 5) 0 = [(5, 5)])
+      end;
+
+      Harness.section "origin outside the grid";
+      let
+        val g = Fov.gridMake 3 3 (fn _ => false)
+      in
+        Harness.check "outside origin is not reported"
+          (Fov.computeShadow g (~1, 1) 2 = [(0,0),(0,1),(0,2),(1,1)]);
+        Harness.check "far outside sees nothing"
+          (null (Fov.computeShadow g (~9, ~9) 2));
+        Harness.check "outside origin, radius 0"
+          (null (Fov.computeShadow g (3, 0) 0))
+      end;
       ()
     end
 end

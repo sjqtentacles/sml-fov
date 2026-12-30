@@ -3,28 +3,32 @@ struct
   type grid = {w: int, h: int, opaque: bool Array.array}
 
   fun gridMake w h isOp =
-    { w = w
-    , h = h
-    , opaque = Array.tabulate (w * h, fn idx =>
-        let val gx = idx mod w
-            val gy = idx div w
-        in isOp (gx, gy) end)
-    }
-
-  fun gridSetOpaque (g : grid) (x, y) b =
-    let val gw = #w g
-        val gh = #h g
-        val src = #opaque g
-        val newArr = Array.tabulate (gw * gh, fn i => Array.sub (src, i))
-    in
-      Array.update (newArr, y * gw + x, b);
-      {w = gw, h = gh, opaque = newArr}
-    end
-
-  datatype metric = Euclidean | Chebyshev | Manhattan
+    if w < 0 orelse h < 0 then raise Size
+    else
+      { w = w
+      , h = h
+      , opaque = Array.tabulate (w * h, fn idx =>
+          let val gx = idx mod w
+              val gy = idx div w
+          in isOp (gx, gy) end)
+      }
 
   fun inBounds (g : grid) (x, y) =
     x >= 0 andalso y >= 0 andalso x < #w g andalso y < #h g
+
+  fun gridSetOpaque (g : grid) (x, y) b =
+    if not (inBounds g (x, y)) then raise Subscript
+    else
+      let val gw = #w g
+          val gh = #h g
+          val src = #opaque g
+          val newArr = Array.tabulate (gw * gh, fn i => Array.sub (src, i))
+      in
+        Array.update (newArr, y * gw + x, b);
+        {w = gw, h = gh, opaque = newArr}
+      end
+
+  datatype metric = Euclidean | Chebyshev | Manhattan
 
   fun cellOpaque (g : grid) (x, y) =
     inBounds g (x, y) andalso Array.sub (#opaque g, y * #w g + x)
@@ -57,112 +61,144 @@ struct
         step x0 y0 (dx - dy)
       end
 
-  (* Is (dx,dy) within `radius` under the chosen metric? *)
-  fun withinRadius Euclidean (dx, dy) r = dx * dx + dy * dy <= r * r
+  (* Is (dx,dy) within `radius` under the chosen metric? The squares are taken
+     as reals: they are exact there, and would overflow a 32-bit int. *)
+  fun withinRadius Euclidean (dx, dy) r =
+        real dx * real dx + real dy * real dy <= real r * real r
     | withinRadius Chebyshev (dx, dy) r = Int.max (abs dx, abs dy) <= r
     | withinRadius Manhattan (dx, dy) r = abs dx + abs dy <= r
 
+  val big = IntInf.fromInt
+
+  (* Cut `radius` down to the Manhattan distance of the farthest grid cell. That
+     reaches every cell under each metric, so the result does not change. *)
+  fun clampRadius (g : grid) (ox, oy) radius =
+    let
+      fun far (n, c) =
+        IntInf.max (IntInf.abs (big c), IntInf.abs (big n - 1 - big c))
+    in
+      IntInf.toInt (IntInf.min (big radius, far (#w g, ox) + far (#h g, oy)))
+    end
+
   (* compute: return every cell in [radius] of origin that has line-of-sight.
-     Iterates all cells in the bounding box, filters by a Euclidean disk, then
-     tests LOS via Bresenham. Simple and correct; kept for back-compat. *)
+     Iterates the part of the bounding box that lies in the grid, filters by a
+     Euclidean disk, then tests LOS via Bresenham. Simple and correct; kept for
+     back-compat. *)
   fun compute (g : grid) (ox, oy) radius =
     let
-      fun inRadius (x, y) = (x - ox) * (x - ox) + (y - oy) * (y - oy) <= radius * radius
+      val radius = clampRadius g (ox, oy) radius
 
       fun tryCell (x, y) =
-        if inBounds g (x, y) andalso inRadius (x, y) andalso los g (ox, oy) (x, y)
+        if withinRadius Euclidean (x - ox, y - oy) radius
+           andalso los g (ox, oy) (x, y)
         then [(x, y)]
         else []
 
       fun range lo hi = if lo > hi then [] else lo :: range (lo + 1) hi
-    in
-      List.concat (List.concat (
-        List.map (fn ddx =>
-          List.map (fn ddy => tryCell (ox + ddx, oy + ddy))
-            (range (~radius) radius))
-          (range (~radius) radius)))
-    end
-
-  (* --- recursive shadowcasting ---
-
-     The grid around the origin is divided into 8 octants. Each octant is swept
-     row by row (distance from origin), tracking a [start, end] slope window.
-     Opaque cells carve "shadows" by splitting the window; transparent cells
-     within the current window are marked visible. This is the standard,
-     symmetric Bjorn Bergstrom algorithm. *)
-
-  (* Transform octant-local (row, col) into a world delta. The 8 multipliers are
-     the standard (xx, xy, yx, yy) sign/swap matrices for each octant. *)
-  val octants =
-    [ ( 1,  0,  0,  1), ( 0,  1,  1,  0),
-      ( 0, ~1,  1,  0), (~1,  0,  0,  1),
-      (~1,  0,  0, ~1), ( 0, ~1, ~1,  0),
-      ( 0,  1, ~1,  0), ( 1,  0,  0, ~1) ]
-
-  fun computeWith metric (g : grid) (ox, oy) radius =
-    let
-      val visible = ref [(ox, oy)]   (* origin is always visible *)
-
-      fun mark (x, y) =
-        if inBounds g (x, y) then visible := (x, y) :: !visible else ()
-
-      (* Standard recursive shadowcasting for one octant (RogueBasin form).
-         Rows j run outward from the origin; within a row, dx runs from -(j) up
-         to 0. `start`/`endS` bound the visible slope window. *)
-      fun castLight (xx, xy, yx, yy) row start endS =
-        if start < endS then ()
-        else
-          let
-            fun doRow j curStart =
-              if j > radius then ()
-              else
-                let
-                  val dy = ~j
-                  val blocked = ref false
-                  val newStart = ref curStart
-                  (* returns true if the rest of the octant is blocked *)
-                  fun doCol dx =
-                    if dx > 0 then ()
-                    else
-                      let
-                        val lSlope = (real dx - 0.5) / (real dy + 0.5)
-                        val rSlope = (real dx + 0.5) / (real dy - 0.5)
-                      in
-                        if !newStart < rSlope then doCol (dx + 1)
-                        else if endS > lSlope then ()  (* beyond window; stop row *)
-                        else
-                          let
-                            val wx = ox + dx * xx + dy * xy
-                            val wy = oy + dx * yx + dy * yy
-                            val () =
-                              if withinRadius metric (dx, dy) radius
-                              then mark (wx, wy) else ()
-                            val isOp = cellOpaque g (wx, wy)
-                          in
-                            if !blocked then
-                              if isOp then (newStart := rSlope; doCol (dx + 1))
-                              else (blocked := false; doCol (dx + 1))
-                            else
-                              if isOp andalso j < radius then
-                                (blocked := true;
-                                 castLight (xx, xy, yx, yy) (j + 1) (!newStart) lSlope;
-                                 newStart := rSlope;
-                                 doCol (dx + 1))
-                              else doCol (dx + 1)
-                          end
-                      end
-                in
-                  doCol (~j);
-                  if !blocked then () else doRow (j + 1) (!newStart)
-                end
-          in
-            doRow row start
-          end
+      fun span (c, n) =
+        range (Int.max (0, c - radius)) (Int.min (n - 1, c + radius))
+      val ys = span (oy, #h g)
     in
       if radius < 0 then []
       else
-        ( mark (ox, oy)
-        ; List.app (fn oct => castLight oct 1 1.0 0.0) octants
+        List.concat (List.map (fn x =>
+          List.concat (List.map (fn y => tryCell (x, y)) ys))
+          (span (ox, #w g)))
+    end
+
+  (* --- symmetric shadowcasting ---
+
+     Albert Ford's algorithm. The plane around the origin is divided into 4
+     quadrants. Each is swept row by row (depth = distance along its axis),
+     tracking a [start, end] window of slopes col/depth. An opaque cell splits
+     the window. A transparent cell is visible only if its centre lies inside
+     the window, which is what makes two transparent cells see each other or
+     not at all; an opaque cell is visible if any part of it does.
+
+     Slopes are exact fractions (numerator, denominator > 0). Cells outside the
+     grid are transparent and never reported. They are not visited one by one:
+     each row is clipped to the grid. *)
+
+  (* Quadrant-local (depth, col) -> world delta, as (xd, xc, yd, yc):
+     dx = depth * xd + col * xc, dy = depth * yd + col * yc. *)
+  val quadrants =
+    [ (0, 1, ~1, 0), (0, 1, 1, 0), (1, 0, 0, 1), (~1, 0, 0, 1) ]
+
+  fun computeWith metric (g : grid) (ox, oy) radius =
+    let
+      val r = clampRadius g (ox, oy) radius
+      val visible = ref []
+      fun mark p = visible := p :: !visible
+
+      fun scanQuadrant (xd, xc, yd, yc) =
+        let
+          (* the grid's extent along the depth axis and along the col axis *)
+          fun extent (n, c) = (~ (big c), big n - 1 - big c)
+          val (alongX, alongY) = (extent (#w g, ox), extent (#h g, oy))
+          val ((axLo, axHi), (colLo, colHi)) =
+            if xd = 0 then (alongY, alongX) else (alongX, alongY)
+          val (depthLo, depthHi) =
+            if xd + yd > 0 then (axLo, axHi) else (~axHi, ~axLo)
+          val lastDepth = IntInf.min (big r, depthHi)
+
+          fun scan (depth, start as (sn, sd), stop as (en, ed)) =
+            if depth > lastDepth then ()
+            else
+              let
+                (* first and last col with any part inside the window *)
+                val minCol = (2 * depth * sn + sd) div (2 * sd)
+                val maxCol = ~ ((ed - 2 * depth * en) div (2 * ed))
+                (* first and last col whose centre is inside the window *)
+                val symLo = ~ ((~ depth * sn) div sd)
+                val symHi = (depth * en) div ed
+                val firstCol = IntInf.max (minCol, colLo)
+                val lastCol = IntInf.min (maxCol, colHi)
+                fun edge col = (2 * col - 1, 2 * depth)
+                val d = IntInf.toInt depth
+
+                (* prev: NONE before the first cell, else SOME (is it opaque?) *)
+                fun cells (col, start, prev) =
+                  if col > lastCol then
+                    if lastCol < maxCol then
+                      (* transparent cells outside the grid follow *)
+                      scan (depth + 1,
+                            if prev = SOME true then edge col else start, stop)
+                    else if prev = SOME false then scan (depth + 1, start, stop)
+                    else ()
+                  else
+                    let
+                      val c = IntInf.toInt col
+                      val dx = d * xd + c * xc
+                      val dy = d * yd + c * yc
+                      val p = (ox + dx, oy + dy)
+                      val wall = cellOpaque g p
+                      val () =
+                        if (wall orelse (symLo <= col andalso col <= symHi))
+                           andalso withinRadius metric (dx, dy) r
+                        then mark p else ()
+                      val () =
+                        if wall andalso prev = SOME false
+                        then scan (depth + 1, start, edge col) else ()
+                      val start =
+                        if not wall andalso prev = SOME true
+                        then edge col else start
+                    in
+                      cells (col + 1, start, SOME wall)
+                    end
+              in
+                if firstCol > lastCol then scan (depth + 1, start, stop)
+                else cells (firstCol, start,
+                            if minCol < firstCol then SOME false else NONE)
+              end
+        in
+          (* rows before depthLo hold no grid cell, so they block nothing *)
+          scan (IntInf.max (1, depthLo), (~1, 1), (1, 1))
+        end
+    in
+      if radius < 0 then []
+      else
+        ( if inBounds g (ox, oy) then mark (ox, oy) else ()
+        ; List.app scanQuadrant quadrants
         ; (* de-duplicate via sorted insertion *)
           let
             fun ins (p, []) = [p]

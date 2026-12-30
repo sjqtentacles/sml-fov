@@ -2,8 +2,10 @@ signature FOV =
 sig
   type grid
 
-  (* gridMake width height isOpaquePred *)
+  (* gridMake width height isOpaquePred. Raises Size if width or height is
+     negative. *)
   val gridMake      : int -> int -> (int*int -> bool) -> grid
+  (* Raises Subscript if the cell is outside the grid. *)
   val gridSetOpaque : grid -> int*int -> bool -> grid
 
   (* Distance metric used to shape the field-of-view radius. *)
@@ -13,8 +15,10 @@ sig
      Brute-force Bresenham over a Euclidean disk; kept for back-compat. *)
   val compute : grid -> int*int -> int -> (int*int) list
 
-  (* Recursive shadowcasting field-of-view (8 octants): symmetric and free of
-     the artifacts of per-cell ray casting. Euclidean radius. *)
+  (* Symmetric recursive shadowcasting field-of-view: for two transparent cells
+     a and b, a sees b iff b sees a (same radius). An opaque cell is reported
+     when any part of it is in view. Only cells inside the grid are reported,
+     sorted by (x, y). Euclidean radius. *)
   val computeShadow : grid -> int*int -> int -> (int*int) list
 
   (* Shadowcasting with a selectable radius metric. *)
